@@ -706,17 +706,54 @@
     return { minX, minZ, maxX, maxZ, cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, span: Math.max(maxX - minX, maxZ - minZ) };
   }
 
+  function floorLiveConnected(floor, startCell) {
+    if (!startCell || startCell.void) return false;
+    const seen = new Set([startCell.id]);
+    const q = [startCell];
+    while (q.length) {
+      const c = q.shift();
+      for (const l of c.links) {
+        if (!l.open) continue;
+        const o = floor.cells[l.to];
+        if (!o || o.void || seen.has(o.id)) continue;
+        seen.add(o.id);
+        q.push(o);
+      }
+    }
+    return seen.size === floor.cells.filter(c => !c.void).length;
+  }
+
+  function placeSafeVoid(floor, stairs) {
+    const landing = stairs.map(st => st.to === floor.floor ? floor.cells[st.b] : (st.from === floor.floor ? floor.cells[st.a] : null)).find(Boolean) || floor.startCell;
+    const cands = floor.cells.filter(c => {
+      if (c.void || c.start || c.stair || c.exit || c.key >= 0 || c.lock >= 0) return false;
+      return c.links.filter(l => l.open && floor.cells[l.to] && !floor.cells[l.to].void).length === 1;
+    });
+    if (cands.length <= 2) return;
+    const order = cands.slice();
+    const pivot = Math.floor(order.length * 0.61) % order.length;
+    for (let i = 0; i < order.length; i++) {
+      const v = order[(pivot + i) % order.length];
+      const saved = v.links.map(l => l.open);
+      v.void = true;
+      for (const l of v.links) setLink(floor.cells, v.id, l.to, false);
+      if (floorLiveConnected(floor, landing) && !floor.exitCell.void) return;
+      v.void = false;
+      v.links.forEach((l, idx) => setLink(floor.cells, v.id, l.to, saved[idx]));
+    }
+  }
+
   function generateWorld(opts) {
     const floors = [];
     for (let f = 0; f < opts.floors; f++) floors.push(generateFloor(opts, f));
     const stairs = [];
     for (let f = 0; f < floors.length - 1; f++) {
       const a = floors[f], b = floors[f + 1];
-      const startish = (c) => !c.void && c.region === 0 && !c.start && !c.exit && c.lock < 0 && c.key < 0;
+      const startish = (c) => !c.void && !c.stair && c.region === 0 && !c.start && !c.exit && c.lock < 0 && c.key < 0;
       const candA = a.cells.filter(startish);
-      const candB = b.cells.filter(c => !c.void && c.region === 0 && !c.start && c.lock < 0);
-      const fallbackA = a.cells.filter(c => !c.void && !c.start && !c.exit && c.lock < 0 && c.key < 0);
-      const fallbackB = b.cells.filter(c => !c.void && !c.start && c.lock < 0);
+      const candB = b.cells.filter(c => !c.void && !c.stair && c.region === 0 && !c.start && !c.exit && c.lock < 0);
+      const fallbackA = a.cells.filter(c => !c.void && !c.stair && !c.start && !c.exit && c.lock < 0 && c.key < 0);
+      const fallbackB = b.cells.filter(c => !c.void && !c.stair && !c.start && !c.exit && c.lock < 0);
       const poolA = candA.length ? candA : fallbackA;
       const poolB = candB.length ? candB : fallbackB;
       const sa = poolA[Math.floor(poolA.length * 0.37)] || a.cells.find(c => !c.void);
@@ -725,14 +762,7 @@
       sb.stair = -1;
       stairs.push({ from: f, to: f + 1, a: sa.id, b: sb.id, x: sa.cx, z: sa.cz });
     }
-    for (let f = 1; f < floors.length; f++) {
-      const voids = floors[f].cells.filter(c => !c.void && !c.start && !c.stair && !c.exit && c.key < 0);
-      if (voids.length > 8) {
-        const v = voids[Math.floor(voids.length * 0.61)];
-        v.void = true;
-        for (const l of v.links) l.open = false;
-      }
-    }
+    for (let f = 1; f < floors.length; f++) placeSafeVoid(floors[f], stairs);
     const allCells = [];
     for (const fl of floors) for (const c of fl.cells) {
       c.gid = allCells.length;
@@ -1325,11 +1355,16 @@
       }
     }
     if (!state.won) {
-      const path = bfsPath(cur, state.maze.exitCell);
-      if (path && path.length > 1) {
-        ai.path = path.slice(1); ai.target = ai.path.shift();
-        setAiPhase("前往出口"); pushAiLog("可達區域已訪完，改走出口");
-        return;
+      if (cur.exit && cur.floor === state.maze.floors.length - 1) {
+        state.won = true;
+        showBanner("抵達出口，迷宮完成");
+      } else {
+        const path = bfsPath(cur, state.maze.exitCell);
+        if (path && path.length > 1) {
+          ai.path = path.slice(1); ai.target = ai.path.shift();
+          setAiPhase("前往出口"); pushAiLog("可達區域已訪完，改走出口");
+          return;
+        }
       }
     }
     ai.active = false; ai.target = null;
