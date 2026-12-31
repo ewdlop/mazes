@@ -99,8 +99,8 @@
       <label>每房最多鑰匙 <input id="maxKeys" type="range" min="1" max="3" value="2" /><span id="maxKeysVal">2</span></label>
       <div class="row">
         <button id="regen">重新生成</button>
-        <button id="view3d" class="active">3D</button>
-        <button id="view2d">2D</button>
+        <button id="view3d">第一人稱</button>
+        <button id="view2d" class="active">俯視</button>
       </div>
       <div class="row">
         <button id="aiStart">AI 解迷</button>
@@ -112,7 +112,7 @@
       </div>
       <label>AI 速度 <input id="aiSpeed" type="range" min="2" max="18" value="8" /><span id="aiSpeedVal">8</span></label>
       <label class="check"><input id="keepExplore" type="checkbox" /> 抵達出口後仍繼續探索全部可達房間</label>
-      <p class="help" style="margin:10px 0 0">WASD 移動 · AI 解迷時仍可切換 2D / 3D，並用 Q/E 或拖曳旋轉鏡頭 · 走近鑰匙拾取 · 持有對應鑰匙即可通過彩門</p>
+      <p class="help" style="margin:10px 0 0">WASD 移動 · 第一人稱可用滑鼠拖曳或 Q/E 環視，鏡頭以 SLERP 平滑轉向 · 俯視可看全局 · AI 解迷時仍可切換兩種視角</p>
     </div>
     <div class="panel right">
       <div class="stat">目前區域 <b id="regionName">入口</b></div>
@@ -129,7 +129,7 @@
       <div class="legend">
         <span><i class="dot" style="background:#e8c872"></i>出口</span>
         <span><i class="dot" style="background:#7ec8c3"></i>玩家</span>
-        <span><i class="dot" style="background:#f2f2f2"></i>鑰匙 / 鎖門同色配對</span>
+        <span><i class="dot" style="background:#f2f2f2"></i>鑰匙 / 鎖門同色配對，門上有編號</span>
         <span><i class="dot" style="background:#d9c27a"></i>AI 已訪</span>
         <span id="modeLabel">俯視 2D</span>
       </div>
@@ -458,6 +458,114 @@
     gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.DYNAMIC_DRAW);
   }
 
+  const LVS = `
+    attribute vec3 aPos;
+    attribute vec2 aUV;
+    uniform mat4 uMVP;
+    varying vec2 vUV;
+    void main() {
+      vUV = aUV;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+    }
+  `;
+  const LFS = `
+    precision mediump float;
+    varying vec2 vUV;
+    uniform sampler2D uTex;
+    void main() {
+      gl_FragColor = texture2D(uTex, vUV);
+    }
+  `;
+  const labelProg = gl.createProgram();
+  gl.attachShader(labelProg, compile(gl.VERTEX_SHADER, LVS));
+  gl.attachShader(labelProg, compile(gl.FRAGMENT_SHADER, LFS));
+  gl.linkProgram(labelProg);
+  if (!gl.getProgramParameter(labelProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(labelProg));
+  const labelLoc = {
+    aPos: gl.getAttribLocation(labelProg, "aPos"),
+    aUV: gl.getAttribLocation(labelProg, "aUV"),
+    uMVP: gl.getUniformLocation(labelProg, "uMVP"),
+    uTex: gl.getUniformLocation(labelProg, "uTex"),
+  };
+  const labelMesh = { buf: gl.createBuffer(), count: 0 };
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+  function makeDoorLabelTexture(id, color) {
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = `rgb(${color.map(v => Math.round(v * 255)).join(",")})`;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = "rgba(12, 10, 8, 0.7)";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(6, 6, 116, 116);
+    ctx.fillStyle = "#fff8ea";
+    ctx.font = "bold 78px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(id), 64, 70);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  function pushLabelTri(out, a, b, c, uva, uvb, uvc) {
+    out.push(a[0], a[1], a[2], uva[0], uva[1], b[0], b[1], b[2], uvb[0], uvb[1], c[0], c[1], c[2], uvc[0], uvc[1]);
+  }
+  function pushLabelQuad(out, a, b, c, d, uva, uvb, uvc, uvd) {
+    pushLabelTri(out, a, b, c, uva, uvb, uvc);
+    pushLabelTri(out, a, c, d, uva, uvc, uvd);
+  }
+
+  function doorLabelVerts(door, wallH) {
+    const out = [];
+    const y0 = 0.18;
+    const y1 = wallH * 0.78;
+    const uvBL = [0, 0], uvBR = [1, 0], uvTR = [1, 1], uvTL = [0, 1];
+    if (door.dir === "e" || door.dir === "w") {
+      const x = (door.dir === "e" ? door.x : door.x + 1);
+      const z0 = door.y + 0.16, z1 = door.y + 0.84;
+      const xp = x + 0.064, xn = x - 0.064;
+      pushLabelQuad(out, [xp, y0, z1], [xp, y0, z0], [xp, y1, z0], [xp, y1, z1], uvBL, uvBR, uvTR, uvTL);
+      pushLabelQuad(out, [xn, y0, z0], [xn, y0, z1], [xn, y1, z1], [xn, y1, z0], uvBL, uvBR, uvTR, uvTL);
+      pushLabelQuad(out, [x - 0.28, wallH * 0.92 + 0.01, door.y + 0.88], [x + 0.28, wallH * 0.92 + 0.01, door.y + 0.88], [x + 0.28, wallH * 0.92 + 0.01, door.y + 0.12], [x - 0.28, wallH * 0.92 + 0.01, door.y + 0.12], uvBL, uvBR, uvTR, uvTL);
+    } else {
+      const z = (door.dir === "s" ? door.y : door.y + 1);
+      const x0 = door.x + 0.16, x1 = door.x + 0.84;
+      const zp = z + 0.064, zn = z - 0.064;
+      pushLabelQuad(out, [x0, y0, zp], [x1, y0, zp], [x1, y1, zp], [x0, y1, zp], uvBL, uvBR, uvTR, uvTL);
+      pushLabelQuad(out, [x1, y0, zn], [x0, y0, zn], [x0, y1, zn], [x1, y1, zn], uvBL, uvBR, uvTR, uvTL);
+      pushLabelQuad(out, [door.x + 0.12, wallH * 0.92 + 0.01, z + 0.28], [door.x + 0.88, wallH * 0.92 + 0.01, z + 0.28], [door.x + 0.88, wallH * 0.92 + 0.01, z - 0.28], [door.x + 0.12, wallH * 0.92 + 0.01, z - 0.28], uvBL, uvBR, uvTR, uvTL);
+    }
+    return out;
+  }
+
+  function drawDoorLabels(maze, mvp) {
+    gl.useProgram(labelProg);
+    gl.uniformMatrix4fv(labelLoc.uMVP, false, mvp);
+    gl.uniform1i(labelLoc.uTex, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, labelMesh.buf);
+    gl.enableVertexAttribArray(labelLoc.aPos);
+    gl.enableVertexAttribArray(labelLoc.aUV);
+    gl.vertexAttribPointer(labelLoc.aPos, 3, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(labelLoc.aUV, 2, gl.FLOAT, false, 20, 12);
+    gl.disable(gl.CULL_FACE);
+    for (const door of maze.doors) {
+      if (door.open || !door.tex) continue;
+      const verts = doorLabelVerts(door, 1.15);
+      gl.bindTexture(gl.TEXTURE_2D, door.tex);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLES, 0, verts.length / 5);
+    }
+  }
+
   function pushTri(out, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, color) {
     const pts = [ax, ay, az, bx, by, bz, cx, cy, cz];
     for (let i = 0; i < 9; i += 3) out.push(pts[i], pts[i + 1], pts[i + 2], nx, ny, nz, color[0], color[1], color[2]);
@@ -524,7 +632,9 @@
         }
       }
     }
-    pushBox(out, state.px - 0.16, 0.02, state.py - 0.16, 0.32, 0.42, 0.32, [0.49, 0.78, 0.76]);
+    if (!state.view3d) {
+      pushBox(out, state.px - 0.16, 0.02, state.py - 0.16, 0.32, 0.42, 0.32, [0.49, 0.78, 0.76]);
+    }
     uploadMesh(out);
   }
 
@@ -567,6 +677,8 @@
   const state = {
     view3d: true,
     px: 1.5, py: 1.5, yaw: 0, pitch: 0,
+    camYaw: 0, camPitch: 0,
+    camQ: { x: 0, y: 0, z: 0, w: 1 },
     taken: new Set(),
     time: 0,
     won: false,
@@ -775,6 +887,10 @@
     const dx = tx - state.px;
     const dy = ty - state.py;
     const dist = Math.hypot(dx, dy);
+    if (state.view3d && dist > 0.001) {
+      state.yaw = Math.atan2(dx, dy);
+      state.pitch = 0;
+    }
     const step = Number(ui.aiSpeed.value) * dt;
     if (dist <= step) {
       state.px = tx;
@@ -945,13 +1061,20 @@
       roomSize: Number(ui.room.value),
       maxKeysPerNode: Number(ui.maxKeys.value),
     });
+    if (state.maze && state.maze.doors) {
+      for (const door of state.maze.doors) {
+        if (door.tex) gl.deleteTexture(door.tex);
+      }
+    }
+    for (const door of maze.doors) door.tex = makeDoorLabelTexture(door.id, door.color);
     state.maze = maze;
     state.taken = new Set();
     state.won = false;
     state.px = maze.startCell.x + 0.5;
     state.py = maze.startCell.y + 0.5;
     state.yaw = 0;
-    state.pitch = 0;
+    state.pitch = -0.12;
+    faceOpenDirection();
     stopAiToPlayer();
     ai.visited = new Set();
     ui.aiVisited.textContent = "0";
@@ -960,13 +1083,89 @@
     showBanner("新迷宮已生成");
   }
 
+  function quatFromYawPitch(yaw, pitch) {
+    const hy = yaw * 0.5, hp = -pitch * 0.5;
+    const cy = Math.cos(hy), sy = Math.sin(hy);
+    const cp = Math.cos(hp), sp = Math.sin(hp);
+    return { x: cy * sp, y: sy * cp, z: -sy * sp, w: cy * cp };
+  }
+
+  function normalizeQuat(q) {
+    const len = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+    return { x: q.x / len, y: q.y / len, z: q.z / len, w: q.w / len };
+  }
+
+  function slerp(a, b, t) {
+    let bx = b.x, by = b.y, bz = b.z, bw = b.w;
+    let dot = a.x * bx + a.y * by + a.z * bz + a.w * bw;
+    if (dot < 0) {
+      bx = -bx; by = -by; bz = -bz; bw = -bw; dot = -dot;
+    }
+    if (dot > 0.9995) {
+      return normalizeQuat({
+        x: a.x + (bx - a.x) * t,
+        y: a.y + (by - a.y) * t,
+        z: a.z + (bz - a.z) * t,
+        w: a.w + (bw - a.w) * t,
+      });
+    }
+    const theta = Math.acos(Math.min(1, dot));
+    const s = Math.sin(theta);
+    const w1 = Math.sin((1 - t) * theta) / s;
+    const w2 = Math.sin(t * theta) / s;
+    return {
+      x: a.x * w1 + bx * w2,
+      y: a.y * w1 + by * w2,
+      z: a.z * w1 + bz * w2,
+      w: a.w * w1 + bw * w2,
+    };
+  }
+
+  function lookFromQuat(q) {
+    return {
+      x: 2 * (q.x * q.z + q.w * q.y),
+      y: 2 * (q.y * q.z - q.w * q.x),
+      z: 1 - 2 * (q.x * q.x + q.y * q.y),
+    };
+  }
+
+  function syncCameraFromQuat() {
+    const look = lookFromQuat(state.camQ);
+    state.camPitch = Math.asin(Math.max(-1, Math.min(1, look.y)));
+    state.camYaw = Math.atan2(look.x, look.z);
+  }
+
+  function snapCamera() {
+    state.camQ = quatFromYawPitch(state.yaw, state.pitch);
+    syncCameraFromQuat();
+  }
+
+  function smoothCamera(dt) {
+    const target = quatFromYawPitch(state.yaw, state.pitch);
+    const t = 1 - Math.exp(-10 * dt);
+    state.camQ = slerp(state.camQ, target, t);
+    syncCameraFromQuat();
+  }
+
+  function faceOpenDirection() {
+    if (!state.maze) return;
+    const cell = currentCell();
+    if (!cell.s) state.yaw = 0;
+    else if (!cell.e) state.yaw = Math.PI / 2;
+    else if (!cell.w) state.yaw = -Math.PI / 2;
+    else if (!cell.n) state.yaw = Math.PI;
+    state.pitch = -0.12;
+    snapCamera();
+  }
+
   function setView(is3d) {
     state.view3d = is3d;
     ui.view3d.classList.toggle("active", is3d);
     ui.view2d.classList.toggle("active", !is3d);
     ui.crosshair.classList.toggle("show", is3d);
-    ui.modeLabel.textContent = is3d ? "斜角 3D" : "俯視 2D";
-    ui.crosshair.classList.remove("show");
+    ui.modeLabel.textContent = is3d ? "第一人稱" : "俯視";
+    if (is3d) faceOpenDirection();
+    if (!is3d && document.pointerLockElement) document.exitPointerLock();
   }
 
   ui.nodes.oninput = () => ui.nodesVal.textContent = ui.nodes.value;
@@ -995,13 +1194,21 @@
     if (ai.active && ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(e.key.toLowerCase())) {
       stopAiToPlayer();
     }
+    if (e.key.toLowerCase() === "v") setView(!state.view3d);
   });
   window.addEventListener("keyup", (e) => keysDown.delete(e.key.toLowerCase()));
   let dragging = false;
-  canvas.addEventListener("mousedown", () => { dragging = true; });
+  canvas.addEventListener("mousedown", () => {
+    dragging = true;
+    if (state.view3d) canvas.requestPointerLock();
+  });
   window.addEventListener("mouseup", () => { dragging = false; });
   document.addEventListener("mousemove", (e) => {
-    if (dragging && state.view3d) state.yaw += e.movementX * 0.008;
+    if (!state.view3d) return;
+    if (document.pointerLockElement === canvas || dragging) {
+      state.yaw += e.movementX * 0.0024;
+      state.pitch = Math.max(-1.15, Math.min(1.15, state.pitch - e.movementY * 0.0024));
+    }
   });
 
   const model = ident(mat4());
@@ -1014,10 +1221,10 @@
 
     const speed = (keysDown.has("shift") ? 4.2 : 2.6) * dt;
     let mx = 0, my = 0;
-    if (keysDown.has("w") || keysDown.has("arrowup")) { mx += Math.sin(state.yaw); my += Math.cos(state.yaw); }
-    if (keysDown.has("s") || keysDown.has("arrowdown")) { mx -= Math.sin(state.yaw); my -= Math.cos(state.yaw); }
-    if (keysDown.has("a") || keysDown.has("arrowleft")) { mx -= Math.cos(state.yaw); my += Math.sin(state.yaw); }
-    if (keysDown.has("d") || keysDown.has("arrowright")) { mx += Math.cos(state.yaw); my -= Math.sin(state.yaw); }
+    if (keysDown.has("w") || keysDown.has("arrowup")) { mx += Math.sin(state.camYaw); my += Math.cos(state.camYaw); }
+    if (keysDown.has("s") || keysDown.has("arrowdown")) { mx -= Math.sin(state.camYaw); my -= Math.cos(state.camYaw); }
+    if (keysDown.has("a") || keysDown.has("arrowleft")) { mx -= Math.cos(state.camYaw); my += Math.sin(state.camYaw); }
+    if (keysDown.has("d") || keysDown.has("arrowright")) { mx += Math.cos(state.camYaw); my -= Math.sin(state.camYaw); }
     if (state.view3d) {
       if (keysDown.has("q")) state.yaw -= 1.8 * dt;
       if (keysDown.has("e")) state.yaw += 1.8 * dt;
@@ -1031,6 +1238,7 @@
     const len = Math.hypot(mx, my);
     if (!ai.active && len > 0) tryMove(state.px + mx / len * speed * (state.view3d ? 1 : 1.15), state.py + my / len * speed * (state.view3d ? 1 : 1.15));
     if (ai.active) advanceAi(dt);
+    if (state.view3d) smoothCamera(dt);
     interact();
     if (currentCell().region >= 0) refreshHud();
 
@@ -1051,15 +1259,16 @@
     const aspect = canvas.width / Math.max(1, canvas.height);
     let proj, view, eye;
     if (state.view3d) {
-      const dist = 9.5;
-      eye = [
-        state.px - Math.sin(state.yaw) * dist,
-        8.2,
-        state.py - Math.cos(state.yaw) * dist,
+      eye = [state.px, 0.62, state.py];
+      const lookDir = lookFromQuat(state.camQ);
+      const look = [
+        state.px + lookDir.x,
+        0.62 + lookDir.y,
+        state.py + lookDir.z,
       ];
-      proj = perspective(Math.PI / 3.1, aspect, 0.1, 120);
-      view = lookAt(eye, [state.px, 0.2, state.py], [0, 1, 0]);
-      gl.uniform1f(loc.uFog, 42);
+      proj = perspective(Math.PI / 2.6, aspect, 0.05, 80);
+      view = lookAt(eye, look, [0, 1, 0]);
+      gl.uniform1f(loc.uFog, 18);
     } else {
       const span = Math.max(state.maze.gw, state.maze.gh) * 0.62;
       eye = [state.maze.gw / 2, 20, state.maze.gh / 2 + 0.01];
@@ -1072,8 +1281,12 @@
     gl.uniformMatrix4fv(loc.uMVP, false, mvp);
     gl.uniformMatrix4fv(loc.uModel, false, model);
     gl.uniform3fv(loc.uEye, eye);
-    gl.uniform3fv(loc.uLight, [state.px, 10, state.py]);
+    gl.uniform3fv(loc.uLight, state.view3d ? [state.px, 1.6, state.py] : [state.px, 10, state.py]);
     gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    gl.disableVertexAttribArray(loc.aNormal);
+    gl.disableVertexAttribArray(loc.aColor);
+    drawDoorLabels(state.maze, mvp);
+    gl.disableVertexAttribArray(labelLoc.aUV);
     requestAnimationFrame(frame);
   }
 
