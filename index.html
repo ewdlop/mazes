@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>鎖鑰迷宮 · Lock &amp; Key Maze</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: rgba(12, 16, 24, 0.88);
+      --line: rgba(232, 214, 170, 0.18);
+      --gold: #e8c872;
+      --text: #efe6d2;
+      --muted: #9aa3b5;
+      --accent: #7ec8c3;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Segoe UI", "Noto Sans TC", sans-serif; overflow: hidden; }
+    canvas#gl { display: block; width: 100%; height: 100%; }
+    .hud {
+      position: absolute; inset: 0; pointer-events: none;
+    }
+    .panel {
+      pointer-events: auto;
+      position: absolute;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      backdrop-filter: blur(10px);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .left { top: 12px; left: 12px; width: 248px; max-height: calc(100vh - 24px); overflow: auto; }
+    .right { top: 12px; right: 12px; width: 220px; }
+    .bottom {
+      left: 272px; right: 244px; bottom: 12px;
+      display: flex; gap: 12px; align-items: center; justify-content: space-between;
+    }
+    @media (min-width: 1100px) {
+      .left { width: 280px; }
+      .bottom { left: 304px; }
+    }
+    @media (max-width: 760px) {
+      .right { display: none; }
+      .bottom { left: 12px; right: 12px; }
+    }
+    h1 { margin: 0 0 4px; font-size: 18px; letter-spacing: 0.04em; color: var(--gold); font-weight: 650; }
+    .sub { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.45; display: none; }
+    @media (min-width: 1100px) { .sub { display: block; } }
+    label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; margin: 8px 0; color: var(--muted); }
+    input[type="range"] { width: 120px; }
+    input[type="number"] { width: 88px; background: #151a24; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    button {
+      flex: 1; cursor: pointer; border: 1px solid var(--line); background: #1a2230; color: var(--text);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px;
+    }
+    button:hover { border-color: var(--gold); color: var(--gold); }
+    button.active { background: #2a2416; border-color: var(--gold); color: var(--gold); }
+    .stat { font-size: 12px; color: var(--muted); margin: 4px 0; }
+    .stat b { color: var(--text); font-weight: 600; }
+    #keys { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; min-height: 22px; }
+    .keychip {
+      width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35);
+      box-shadow: 0 0 8px currentColor;
+    }
+    #tree { width: 100%; height: 140px; background: #0e131c; border-radius: 8px; }
+    #aiLog {
+      margin-top: 8px; max-height: 92px; overflow: auto; font-size: 11px; color: var(--muted);
+      background: #0e131c; border-radius: 8px; padding: 6px 8px; line-height: 1.45;
+    }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .check input { width: auto; }
+    .help { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .banner {
+      position: absolute; left: 50%; top: 18px; transform: translateX(-50%);
+      background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+      padding: 8px 16px; font-size: 13px; display: none;
+    }
+    .banner.show { display: block; }
+    .crosshair {
+      position: absolute; left: 50%; top: 50%; width: 10px; height: 10px;
+      margin: -5px 0 0 -5px; border: 1px solid rgba(255,255,255,0.55); border-radius: 50%;
+      display: none;
+    }
+    .crosshair.show { display: block; }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <div class="hud">
+    <div class="panel left">
+      <h1>鎖鑰迷宮</h1>
+      <p class="sub">通道以遞迴回溯生成；房間進度與鑰匙配置採用 Shaggy Dev 的大鑰匙樹狀演算法，確保鑰匙永遠出現在對應鎖之前。</p>
+      <label>種子 <input id="seed" type="number" value="20261231" /></label>
+      <label>區域數 <input id="nodes" type="range" min="6" max="12" value="8" /><span id="nodesVal">8</span></label>
+      <label>房間邊長 <input id="room" type="range" min="4" max="7" value="5" /><span id="roomVal">5</span></label>
+      <label>每房最多鑰匙 <input id="maxKeys" type="range" min="1" max="3" value="2" /><span id="maxKeysVal">2</span></label>
+      <div class="row">
+        <button id="regen">重新生成</button>
+        <button id="view3d" class="active">3D</button>
+        <button id="view2d">2D</button>
+      </div>
+      <div class="row">
+        <button id="aiStart">AI 解迷</button>
+        <button id="aiPause" disabled>暫停</button>
+        <button id="aiStep" disabled>單步</button>
+      </div>
+      <div class="row">
+        <button id="playMode" class="active">玩家操作</button>
+      </div>
+      <label>AI 速度 <input id="aiSpeed" type="range" min="2" max="18" value="8" /><span id="aiSpeedVal">8</span></label>
+      <label class="check"><input id="keepExplore" type="checkbox" /> 抵達出口後仍繼續探索全部可達房間</label>
+      <p class="help" style="margin:10px 0 0">WASD 移動 · AI 解迷時仍可切換 2D / 3D，並用 Q/E 或拖曳旋轉鏡頭 · 走近鑰匙拾取 · 持有對應鑰匙即可通過彩門</p>
+    </div>
+    <div class="panel right">
+      <div class="stat">目前區域 <b id="regionName">入口</b></div>
+      <div class="stat">已解鎖 <b id="unlocked">1</b> / <b id="totalRooms">8</b></div>
+      <div class="stat">持有鑰匙</div>
+      <div id="keys"></div>
+      <div class="stat">AI 狀態 <b id="aiPhase">待命</b></div>
+      <div class="stat">已訪格子 <b id="aiVisited">0</b></div>
+      <div class="stat" style="margin-top:10px">進度樹（父節點連線 / 鑰匙位置）</div>
+      <canvas id="tree" width="228" height="180"></canvas>
+      <div id="aiLog">Hunt and Kill：先隨機走訪未訪通道，卡住後掃描可達的未訪格子。</div>
+    </div>
+    <div class="panel bottom">
+      <div class="legend">
+        <span><i class="dot" style="background:#e8c872"></i>出口</span>
+        <span><i class="dot" style="background:#7ec8c3"></i>玩家</span>
+        <span><i class="dot" style="background:#f2f2f2"></i>鑰匙 / 鎖門同色配對</span>
+        <span><i class="dot" style="background:#d9c27a"></i>AI 已訪</span>
+        <span id="modeLabel">俯視 2D</span>
+      </div>
+      <div class="help">演算法：節點 i 連到隨機較早節點作為父房間，並把鑰匙 i 放到某個較早房間；空間上把子房間嵌在父房間相鄰空位。</div>
+    </div>
+    <div class="banner" id="banner"></div>
+    <div class="crosshair" id="crosshair"></div>
+  </div>
+
+  <script>
+(() => {
+  const canvas = document.getElementById("gl");
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false, preserveDrawingBuffer: true });
+  if (!gl) {
+    document.body.innerHTML = "<p style='padding:24px;color:#fff'>此瀏覽器不支援 WebGL。</p>";
+    return;
+  }
+
+  const ui = {
+    seed: document.getElementById("seed"),
+    nodes: document.getElementById("nodes"),
+    nodesVal: document.getElementById("nodesVal"),
+    room: document.getElementById("room"),
+    roomVal: document.getElementById("roomVal"),
+    maxKeys: document.getElementById("maxKeys"),
+    maxKeysVal: document.getElementById("maxKeysVal"),
+    regen: document.getElementById("regen"),
+    view3d: document.getElementById("view3d"),
+    view2d: document.getElementById("view2d"),
+    regionName: document.getElementById("regionName"),
+    unlocked: document.getElementById("unlocked"),
+    totalRooms: document.getElementById("totalRooms"),
+    keys: document.getElementById("keys"),
+    tree: document.getElementById("tree"),
+    banner: document.getElementById("banner"),
+    crosshair: document.getElementById("crosshair"),
+    modeLabel: document.getElementById("modeLabel"),
+    aiStart: document.getElementById("aiStart"),
+    aiPause: document.getElementById("aiPause"),
+    aiStep: document.getElementById("aiStep"),
+    playMode: document.getElementById("playMode"),
+    aiSpeed: document.getElementById("aiSpeed"),
+    aiSpeedVal: document.getElementById("aiSpeedVal"),
+    keepExplore: document.getElementById("keepExplore"),
+    aiPhase: document.getElementById("aiPhase"),
+    aiVisited: document.getElementById("aiVisited"),
+    aiLog: document.getElementById("aiLog"),
+  };
+
+  const DIRS = [
+    { dx: 0, dy: -1, wall: "n", opp: "s" },
+    { dx: 1, dy: 0, wall: "e", opp: "w" },
+    { dx: 0, dy: 1, wall: "s", opp: "n" },
+    { dx: -1, dy: 0, wall: "w", opp: "e" },
+  ];
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function randInt(rng, a, b) { return a + Math.floor(rng() * (b - a + 1)); }
+  function pick(rng, arr) { return arr[Math.floor(rng() * arr.length)]; }
+  function shuffle(rng, arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  function hueColor(i, n) {
+    const h = (i * 360 / Math.max(n, 1) + 18) % 360;
+    return hslToRgb(h / 360, 0.72, 0.58);
+  }
+  function hslToRgb(h, s, l) {
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => {
+      const k = (n + h * 12) % 12;
+      return l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    };
+    return [f(0), f(8), f(4)];
+  }
+
+  function generateLockKeyTree(rng, nodeCount, maxKeysPerNode) {
+    const nodes = [];
+    for (let i = 0; i < nodeCount; i++) {
+      nodes.push({ id: i, parent: -1, children: [], keys: [], keyFor: -1 });
+    }
+    for (let i = 1; i < nodeCount; i++) {
+      const parent = nodes[randInt(rng, 0, i - 1)];
+      parent.children.push(i);
+      nodes[i].parent = parent.id;
+      const keyHost = selectKeyLocation(rng, nodes, i, maxKeysPerNode);
+      keyHost.keys.push(i);
+      nodes[i].keyFor = keyHost.id;
+    }
+    return nodes;
+  }
+
+  function selectKeyLocation(rng, nodes, i, maxKeysPerNode) {
+    const available = shuffle(rng, nodes.slice(0, i));
+    for (const candidate of available) {
+      if (candidate.keys.length < maxKeysPerNode) return candidate;
+    }
+    return nodes[randInt(rng, 0, i - 1)];
+  }
+
+  function embedTree(rng, tree) {
+    const n = tree.length;
+    const span = Math.ceil(Math.sqrt(n)) + 2;
+    const occ = new Map();
+    const keyOf = (x, y) => x + "," + y;
+    const slots = [];
+    const start = { x: 0, y: 0 };
+    tree[0].gx = 0; tree[0].gy = 0;
+    occ.set(keyOf(0, 0), 0);
+    slots.push(start);
+
+    function emptyNeighbors(gx, gy) {
+      return DIRS.map(d => ({ x: gx + d.dx, y: gy + d.dy }))
+        .filter(p => Math.abs(p.x) <= span && Math.abs(p.y) <= span && !occ.has(keyOf(p.x, p.y)));
+    }
+
+    for (let i = 1; i < n; i++) {
+      const preferred = tree[i].parent;
+      const candidates = [];
+      for (let p = 0; p < i; p++) {
+        const empties = emptyNeighbors(tree[p].gx, tree[p].gy);
+        if (empties.length) candidates.push({ p, empties, score: p === preferred ? 0 : 1 + Math.abs(p - preferred) });
+      }
+      candidates.sort((a, b) => a.score - b.score);
+      const pool = candidates.filter(c => c.score === candidates[0].score);
+      const chosen = pick(rng, pool.length ? pool : candidates);
+      const slot = pick(rng, chosen.empties);
+      tree[i].parent = chosen.p;
+      tree[i].gx = slot.x;
+      tree[i].gy = slot.y;
+      occ.set(keyOf(slot.x, slot.y), i);
+    }
+
+    for (const node of tree) node.children = [];
+    for (let i = 1; i < n; i++) tree[tree[i].parent].children.push(i);
+    return tree;
+  }
+
+  function generateMaze(opts) {
+    const rng = mulberry32(opts.seed >>> 0);
+    const tree = embedTree(rng, generateLockKeyTree(rng, opts.nodeCount, opts.maxKeysPerNode));
+    const room = opts.roomSize;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of tree) {
+      minX = Math.min(minX, n.gx); minY = Math.min(minY, n.gy);
+      maxX = Math.max(maxX, n.gx); maxY = Math.max(maxY, n.gy);
+    }
+    const pad = 1;
+    const originX = minX - pad, originY = minY - pad;
+    const gw = (maxX - minX + 1 + pad * 2) * room;
+    const gh = (maxY - minY + 1 + pad * 2) * room;
+    const cells = Array.from({ length: gh }, (_, y) =>
+      Array.from({ length: gw }, (_, x) => ({
+        x, y, n: true, e: true, s: true, w: true, region: -1, key: -1, lock: -1, exit: false, start: false,
+      }))
+    );
+
+    const regionCells = tree.map(() => []);
+    for (const node of tree) {
+      const x0 = (node.gx - originX) * room;
+      const y0 = (node.gy - originY) * room;
+      node.x0 = x0; node.y0 = y0;
+      for (let y = y0; y < y0 + room; y++) {
+        for (let x = x0; x < x0 + room; x++) {
+          cells[y][x].region = node.id;
+          regionCells[node.id].push(cells[y][x]);
+        }
+      }
+      carveRoom(rng, cells, x0, y0, room);
+    }
+
+    const doors = [];
+    for (let i = 1; i < tree.length; i++) {
+      const child = tree[i];
+      const parent = tree[child.parent];
+      const link = connectRooms(rng, cells, parent, child, room);
+      const doorCell = cells[link.cy][link.cx];
+      doorCell.lock = i;
+      doors.push({ id: i, x: link.cx, y: link.cy, dir: link.dir, color: hueColor(i, tree.length), open: false });
+    }
+
+    for (const node of tree) {
+      for (const keyId of node.keys) {
+        const hostCells = regionCells[node.id];
+        const dead = hostCells.filter(c => degree(c) === 1 && c.key < 0 && !c.start);
+        const pool = (dead.length ? dead : hostCells.filter(c => c.key < 0 && !c.start));
+        const cell = pick(rng, pool);
+        cell.key = keyId;
+      }
+    }
+
+    const startCell = cells[tree[0].y0 + Math.floor(room / 2)][tree[0].x0 + Math.floor(room / 2)];
+    startCell.start = true;
+    const leaves = tree.filter(n => n.children.length === 0);
+    const exitNode = leaves[leaves.length - 1] || tree[tree.length - 1];
+    const exitPool = regionCells[exitNode.id].filter(c => degree(c) === 1);
+    const exitCell = pick(rng, exitPool.length ? exitPool : regionCells[exitNode.id]);
+    exitCell.exit = true;
+
+    return { cells, gw, gh, tree, doors, startCell, exitCell, room, regionCells };
+  }
+
+  function degree(c) {
+    return (c.n ? 0 : 1) + (c.e ? 0 : 1) + (c.s ? 0 : 1) + (c.w ? 0 : 1);
+  }
+
+  function carveRoom(rng, cells, x0, y0, room) {
+    const stack = [[x0, y0]];
+    const seen = new Set([x0 + "," + y0]);
+    while (stack.length) {
+      const [x, y] = stack[stack.length - 1];
+      const opts = [];
+      for (const d of DIRS) {
+        const nx = x + d.dx, ny = y + d.dy;
+        if (nx < x0 || ny < y0 || nx >= x0 + room || ny >= y0 + room) continue;
+        if (!seen.has(nx + "," + ny)) opts.push({ nx, ny, d });
+      }
+      if (!opts.length) { stack.pop(); continue; }
+      const { nx, ny, d } = pick(rng, opts);
+      cells[y][x][d.wall] = false;
+      cells[ny][nx][d.opp] = false;
+      seen.add(nx + "," + ny);
+      stack.push([nx, ny]);
+    }
+  }
+
+  function connectRooms(rng, cells, parent, child, room) {
+    const dx = child.gx - parent.gx;
+    const dy = child.gy - parent.gy;
+    const options = [];
+    if (dx === 1) {
+      for (let i = 0; i < room; i++) options.push({ px: parent.x0 + room - 1, py: parent.y0 + i, cx: child.x0, cy: child.y0 + i, dir: "e" });
+    } else if (dx === -1) {
+      for (let i = 0; i < room; i++) options.push({ px: parent.x0, py: parent.y0 + i, cx: child.x0 + room - 1, cy: child.y0 + i, dir: "w" });
+    } else if (dy === 1) {
+      for (let i = 0; i < room; i++) options.push({ px: parent.x0 + i, py: parent.y0 + room - 1, cx: child.x0 + i, cy: child.y0, dir: "s" });
+    } else {
+      for (let i = 0; i < room; i++) options.push({ px: parent.x0 + i, py: parent.y0, cx: child.x0 + i, cy: child.y0 + room - 1, dir: "n" });
+    }
+    const link = pick(rng, options);
+    const a = cells[link.py][link.px];
+    const b = cells[link.cy][link.cx];
+    if (link.dir === "e") { a.e = false; b.w = false; }
+    if (link.dir === "w") { a.w = false; b.e = false; }
+    if (link.dir === "s") { a.s = false; b.n = false; }
+    if (link.dir === "n") { a.n = false; b.s = false; }
+    return link;
+  }
+
+  const VS = `
+    attribute vec3 aPos;
+    attribute vec3 aNormal;
+    attribute vec3 aColor;
+    uniform mat4 uMVP;
+    uniform mat4 uModel;
+    varying vec3 vNormal;
+    varying vec3 vColor;
+    varying vec3 vWorld;
+    void main() {
+      vec4 world = uModel * vec4(aPos, 1.0);
+      vWorld = world.xyz;
+      vNormal = mat3(uModel) * aNormal;
+      vColor = aColor;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+    }
+  `;
+  const FS = `
+    precision mediump float;
+    varying vec3 vNormal;
+    varying vec3 vColor;
+    varying vec3 vWorld;
+    uniform vec3 uEye;
+    uniform vec3 uLight;
+    uniform float uFog;
+    void main() {
+      vec3 N = normalize(vNormal);
+      vec3 L = normalize(uLight - vWorld);
+      float diff = max(dot(N, L), 0.0);
+      float amb = 0.46;
+      vec3 col = vColor * (amb + 0.62 * diff);
+      float dist = length(uEye - vWorld);
+      float fog = clamp((dist - 6.0) / uFog, 0.0, 1.0);
+      col = mix(col, vec3(0.04, 0.05, 0.08), fog);
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const loc = {
+    aPos: gl.getAttribLocation(prog, "aPos"),
+    aNormal: gl.getAttribLocation(prog, "aNormal"),
+    aColor: gl.getAttribLocation(prog, "aColor"),
+    uMVP: gl.getUniformLocation(prog, "uMVP"),
+    uModel: gl.getUniformLocation(prog, "uModel"),
+    uEye: gl.getUniformLocation(prog, "uEye"),
+    uLight: gl.getUniformLocation(prog, "uLight"),
+    uFog: gl.getUniformLocation(prog, "uFog"),
+  };
+
+  const mesh = { buf: gl.createBuffer(), count: 0, data: null };
+  function uploadMesh(verts) {
+    mesh.data = new Float32Array(verts);
+    mesh.count = verts.length / 9;
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.DYNAMIC_DRAW);
+  }
+
+  function pushTri(out, ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, color) {
+    const pts = [ax, ay, az, bx, by, bz, cx, cy, cz];
+    for (let i = 0; i < 9; i += 3) out.push(pts[i], pts[i + 1], pts[i + 2], nx, ny, nz, color[0], color[1], color[2]);
+  }
+  function pushQuad(out, a, b, c, d, n, color) {
+    pushTri(out, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], n[0], n[1], n[2], color);
+    pushTri(out, a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2], n[0], n[1], n[2], color);
+  }
+  function pushBox(out, x, y, z, sx, sy, sz, color) {
+    const x0 = x, x1 = x + sx, y0 = y, y1 = y + sy, z0 = z, z1 = z + sz;
+    pushQuad(out, [x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1],[0,1,0], color);
+    pushQuad(out, [x0,y0,z1],[x1,y0,z1],[x1,y0,z0],[x0,y0,z0],[0,-1,0], color);
+    pushQuad(out, [x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1],[0,0,1], color);
+    pushQuad(out, [x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0],[0,0,-1], color);
+    pushQuad(out, [x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[1,0,0], color);
+    pushQuad(out, [x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],[-1,0,0], color);
+  }
+
+  function regionTint(id, total) {
+    if (id < 0) return [0.07, 0.08, 0.1];
+    const c = hueColor(id, total);
+    return [0.22 + c[0] * 0.28, 0.22 + c[1] * 0.28, 0.24 + c[2] * 0.28];
+  }
+
+  function buildWorld(maze, state) {
+    const out = [];
+    const wallH = 1.15;
+    const wallT = 0.08;
+    const wallColor = [0.62, 0.56, 0.46];
+    for (let y = 0; y < maze.gh; y++) {
+      for (let x = 0; x < maze.gw; x++) {
+        const cell = maze.cells[y][x];
+        if (cell.region < 0) continue;
+        let floor = cell.exit ? [0.86, 0.7, 0.28] : regionTint(cell.region, maze.tree.length);
+        if (ai.visited.has(x + "," + y) && !cell.exit) {
+          floor = [floor[0] * 0.55 + 0.38, floor[1] * 0.55 + 0.32, floor[2] * 0.55 + 0.16];
+        }
+        if (ai.huntCell && ai.huntCell.x === x && ai.huntCell.y === y) floor = [0.95, 0.82, 0.35];
+        pushQuad(out, [x,0,y],[x+1,0,y],[x+1,0,y+1],[x,0,y+1],[0,1,0], floor);
+        if (cell.n) pushBox(out, x, 0, y - wallT * 0.5, 1, wallH, wallT, wallColor);
+        if (cell.w) pushBox(out, x - wallT * 0.5, 0, y, wallT, wallH, 1, wallColor);
+        if (y === maze.gh - 1 && cell.s) pushBox(out, x, 0, y + 1 - wallT * 0.5, 1, wallH, wallT, wallColor);
+        if (x === maze.gw - 1 && cell.e) pushBox(out, x + 1 - wallT * 0.5, 0, y, wallT, wallH, 1, wallColor);
+      }
+    }
+    for (const door of maze.doors) {
+      if (door.open) continue;
+      const col = door.color;
+      if (door.dir === "e" || door.dir === "w") {
+        const x = door.dir === "e" ? door.x : door.x + 1;
+        pushBox(out, x - 0.06, 0, door.y + 0.08, 0.12, wallH * 0.92, 0.84, col);
+      } else {
+        const z = door.dir === "s" ? door.y : door.y + 1;
+        pushBox(out, door.x + 0.08, 0, z - 0.06, 0.84, wallH * 0.92, 0.12, col);
+      }
+    }
+    for (let y = 0; y < maze.gh; y++) {
+      for (let x = 0; x < maze.gw; x++) {
+        const cell = maze.cells[y][x];
+        if (cell.key >= 0 && !state.taken.has(cell.key)) {
+          const col = hueColor(cell.key, maze.tree.length);
+          const bob = 0.28 + Math.sin(state.time * 3 + cell.key) * 0.06;
+          pushBox(out, x + 0.38, bob, y + 0.38, 0.24, 0.24, 0.24, col);
+        }
+      }
+    }
+    pushBox(out, state.px - 0.16, 0.02, state.py - 0.16, 0.32, 0.42, 0.32, [0.49, 0.78, 0.76]);
+    uploadMesh(out);
+  }
+
+  function mat4() { return new Float32Array(16); }
+  function ident(m) { m.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]); return m; }
+  function mul(a, b, o = mat4()) {
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      o[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3];
+    }
+    return o;
+  }
+  function perspective(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    const m = mat4();
+    m[0] = f / aspect; m[5] = f; m[10] = (far + near) * nf; m[11] = -1; m[14] = 2 * far * near * nf;
+    return m;
+  }
+  function ortho(l, r, b, t, n, f) {
+    const m = ident(mat4());
+    m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
+    m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n);
+    return m;
+  }
+  function lookAt(eye, center, up) {
+    let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+    let len = Math.hypot(zx, zy, zz); zx /= len; zy /= len; zz /= len;
+    let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz); xx /= len; xy /= len; xz /= len;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    const m = mat4();
+    m[0] = xx; m[1] = yx; m[2] = zx; m[4] = xy; m[5] = yy; m[6] = zy; m[8] = xz; m[9] = yz; m[10] = zz;
+    m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+    m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+    m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+    m[15] = 1;
+    return m;
+  }
+
+  const keysDown = new Set();
+  const state = {
+    view3d: true,
+    px: 1.5, py: 1.5, yaw: 0, pitch: 0,
+    taken: new Set(),
+    time: 0,
+    won: false,
+    maze: null,
+  };
+
+  const ai = {
+    active: false,
+    paused: false,
+    visited: new Set(),
+    phase: "待命",
+    target: null,
+    path: [],
+    huntCell: null,
+    log: [],
+  };
+
+  function cellId(x, y) { return x + "," + y; }
+
+  function pushAiLog(text) {
+    ai.log.unshift(text);
+    ai.log = ai.log.slice(0, 8);
+    ui.aiLog.innerHTML = ai.log.map(line => "<div>" + line + "</div>").join("");
+  }
+
+  function setAiPhase(phase) {
+    ai.phase = phase;
+    ui.aiPhase.textContent = phase;
+    ui.aiVisited.textContent = String(ai.visited.size);
+  }
+
+  function doorById(id) {
+    return state.maze.doors.find(d => d.id === id);
+  }
+
+  function canEnter(nx, ny) {
+    const maze = state.maze;
+    if (nx < 0 || ny < 0 || nx >= maze.gw || ny >= maze.gh) return false;
+    const cell = maze.cells[ny][nx];
+    if (cell.region < 0) return false;
+    if (cell.lock >= 0) {
+      const door = doorById(cell.lock);
+      if (door && !door.open && !state.taken.has(cell.lock)) return false;
+    }
+    return true;
+  }
+
+  function walkableNeighbors(x, y) {
+    const cell = state.maze.cells[y][x];
+    const out = [];
+    if (!cell.n && canEnter(x, y - 1)) out.push({ x, y: y - 1 });
+    if (!cell.e && canEnter(x + 1, y)) out.push({ x: x + 1, y });
+    if (!cell.s && canEnter(x, y + 1)) out.push({ x, y: y + 1 });
+    if (!cell.w && canEnter(x - 1, y)) out.push({ x: x - 1, y });
+    return out;
+  }
+
+  function bfsPath(sx, sy, tx, ty) {
+    const q = [[sx, sy]];
+    const prev = new Map([[cellId(sx, sy), null]]);
+    while (q.length) {
+      const [x, y] = q.shift();
+      if (x === tx && y === ty) break;
+      for (const n of walkableNeighbors(x, y)) {
+        const id = cellId(n.x, n.y);
+        if (prev.has(id)) continue;
+        prev.set(id, [x, y]);
+        q.push([n.x, n.y]);
+      }
+    }
+    if (!prev.has(cellId(tx, ty))) return null;
+    const path = [];
+    let cur = [tx, ty];
+    while (cur) {
+      path.push({ x: cur[0], y: cur[1] });
+      cur = prev.get(cellId(cur[0], cur[1]));
+    }
+    return path.reverse();
+  }
+
+  function huntScan(sx, sy) {
+    const maze = state.maze;
+    for (let y = 0; y < maze.gh; y++) {
+      for (let x = 0; x < maze.gw; x++) {
+        const cell = maze.cells[y][x];
+        if (cell.region < 0 || ai.visited.has(cellId(x, y))) continue;
+        const linked = walkableNeighbors(x, y).some(n => ai.visited.has(cellId(n.x, n.y)));
+        if (!linked) continue;
+        if (bfsPath(sx, sy, x, y)) return { x, y };
+      }
+    }
+    return null;
+  }
+
+  function chooseAiTarget() {
+    const cx = Math.floor(state.px);
+    const cy = Math.floor(state.py);
+    ai.visited.add(cellId(cx, cy));
+    ui.aiVisited.textContent = String(ai.visited.size);
+
+    if (state.won && !ui.keepExplore.checked) {
+      ai.active = false;
+      ai.target = null;
+      ai.path = [];
+      setAiPhase("已解出");
+      pushAiLog("抵達出口，Hunt and Kill 停止");
+      syncAiButtons();
+      return;
+    }
+
+    const unvisited = walkableNeighbors(cx, cy).filter(n => !ai.visited.has(cellId(n.x, n.y)));
+    if (unvisited.length) {
+      ai.huntCell = null;
+      ai.path = [];
+      ai.target = unvisited[Math.floor(Math.random() * unvisited.length)];
+      setAiPhase("殺戮行走");
+      return;
+    }
+
+    const hunted = huntScan(cx, cy);
+    if (hunted) {
+      const path = bfsPath(cx, cy, hunted.x, hunted.y);
+      if (path && path.length > 1) {
+        ai.huntCell = hunted;
+        ai.path = path.slice(1);
+        ai.target = ai.path.shift();
+        setAiPhase("狩獵掃描");
+        pushAiLog("狩獵到未訪格 (" + hunted.x + "," + hunted.y + ")");
+        return;
+      }
+    }
+
+    if (!state.won) {
+      const exit = state.maze.exitCell;
+      const path = bfsPath(cx, cy, exit.x, exit.y);
+      if (path && path.length > 1) {
+        ai.path = path.slice(1);
+        ai.target = ai.path.shift();
+        setAiPhase("前往出口");
+        pushAiLog("可達區域已訪完，改走出口");
+        return;
+      }
+    }
+
+    ai.active = false;
+    ai.target = null;
+    setAiPhase(state.won ? "已解出" : "探索結束");
+    pushAiLog(state.won ? "迷宮已解開" : "目前可達範圍已全部走訪");
+    syncAiButtons();
+  }
+
+  function syncAiButtons() {
+    ui.aiStart.classList.toggle("active", ai.active && !ai.paused);
+    ui.playMode.classList.toggle("active", !ai.active);
+    ui.aiPause.disabled = !ai.active;
+    ui.aiStep.disabled = !ai.active;
+    ui.aiPause.textContent = ai.paused ? "繼續" : "暫停";
+    ui.aiStart.textContent = ai.active ? "AI 解迷中" : "AI 解迷";
+  }
+
+  function startAi() {
+    ai.active = true;
+    ai.paused = false;
+    ai.visited = new Set();
+    ai.target = null;
+    ai.path = [];
+    ai.huntCell = null;
+    ai.log = [];
+    const sx = Math.floor(state.px), sy = Math.floor(state.py);
+    ai.visited.add(cellId(sx, sy));
+    setAiPhase("殺戮行走");
+    pushAiLog("Hunt and Kill 開始解迷");
+    syncAiButtons();
+    showBanner("Hunt and Kill AI 開始解迷");
+  }
+
+  function stopAiToPlayer() {
+    ai.active = false;
+    ai.paused = false;
+    ai.target = null;
+    ai.path = [];
+    ai.huntCell = null;
+    setAiPhase("玩家操作");
+    syncAiButtons();
+  }
+
+  function advanceAi(dt) {
+    if (!ai.active || ai.paused) return;
+    if (!ai.target) {
+      if (ai.path.length) ai.target = ai.path.shift();
+      else chooseAiTarget();
+    }
+    if (!ai.target) return;
+    const targetCell = state.maze.cells[ai.target.y][ai.target.x];
+    if (targetCell.lock >= 0 && state.taken.has(targetCell.lock)) {
+      const door = doorById(targetCell.lock);
+      if (door && !door.open) {
+        door.open = true;
+        state.taken.delete(targetCell.lock);
+        showBanner("開啟鎖門 " + targetCell.lock);
+        pushAiLog("開啟鎖門 " + targetCell.lock);
+      }
+    }
+    const tx = ai.target.x + 0.5;
+    const ty = ai.target.y + 0.5;
+    const dx = tx - state.px;
+    const dy = ty - state.py;
+    const dist = Math.hypot(dx, dy);
+    const step = Number(ui.aiSpeed.value) * dt;
+    if (dist <= step) {
+      state.px = tx;
+      state.py = ty;
+      ai.visited.add(cellId(ai.target.x, ai.target.y));
+      ai.target = null;
+    } else {
+      tryMove(state.px + dx / dist * step, state.py + dy / dist * step);
+    }
+  }
+
+  function stepAiOnce() {
+    if (!ai.active) startAi();
+    ai.paused = true;
+    let guard = 0;
+    while (guard++ < 400) {
+      advanceAi(0.05);
+      interact();
+      if (!ai.target && ai.path.length === 0) break;
+      if (!ai.active) break;
+    }
+    syncAiButtons();
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(canvas.clientWidth * dpr);
+    canvas.height = Math.floor(canvas.clientHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener("resize", resize);
+
+  function blocked(maze, x, y) {
+    const r = 0.18;
+    const samples = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r], [x, y]];
+    for (const [sx, sy] of samples) {
+      if (sx < 0.05 || sy < 0.05 || sx > maze.gw - 0.05 || sy > maze.gh - 0.05) return true;
+      const cx = Math.floor(sx), cy = Math.floor(sy);
+      if (cx < 0 || cy < 0 || cx >= maze.gw || cy >= maze.gh) return true;
+      const cell = maze.cells[cy][cx];
+      if (cell.region < 0) return true;
+      const lx = sx - cx, ly = sy - cy;
+      if (cell.n && ly < 0.08) return true;
+      if (cell.s && ly > 0.92) return true;
+      if (cell.w && lx < 0.08) return true;
+      if (cell.e && lx > 0.92) return true;
+    }
+    for (const door of maze.doors) {
+      if (door.open) continue;
+      if (door.dir === "e" || door.dir === "w") {
+        const dx = door.dir === "e" ? door.x : door.x + 1;
+        if (Math.abs(x - dx) < 0.16 && y > door.y + 0.05 && y < door.y + 0.95) return true;
+      } else {
+        const dz = door.dir === "s" ? door.y : door.y + 1;
+        if (Math.abs(y - dz) < 0.16 && x > door.x + 0.05 && x < door.x + 0.95) return true;
+      }
+    }
+    return false;
+  }
+
+  function tryMove(nx, ny) {
+    if (!blocked(state.maze, nx, state.py)) state.px = nx;
+    if (!blocked(state.maze, state.px, ny)) state.py = ny;
+  }
+
+  function currentCell() {
+    const x = Math.max(0, Math.min(state.maze.gw - 1, Math.floor(state.px)));
+    const y = Math.max(0, Math.min(state.maze.gh - 1, Math.floor(state.py)));
+    return state.maze.cells[y][x];
+  }
+
+  function interact() {
+    const maze = state.maze;
+    const cell = currentCell();
+    for (let y = 0; y < maze.gh; y++) {
+      for (let x = 0; x < maze.gw; x++) {
+        const keyCell = maze.cells[y][x];
+        if (keyCell.key >= 0 && !state.taken.has(keyCell.key) && Math.hypot(state.px - (x + 0.5), state.py - (y + 0.5)) < 0.55) {
+          state.taken.add(keyCell.key);
+          showBanner("取得鑰匙 " + keyCell.key);
+        }
+      }
+    }
+    for (const door of maze.doors) {
+      if (door.open) continue;
+      const cx = door.x + 0.5, cy = door.y + 0.5;
+      if (Math.hypot(state.px - cx, state.py - cy) < 1.05 && state.taken.has(door.id)) {
+        door.open = true;
+        state.taken.delete(door.id);
+        showBanner("開啟鎖門 " + door.id);
+      }
+    }
+    if (cell.exit && !state.won) {
+      state.won = true;
+      showBanner("抵達出口，迷宮完成");
+    }
+    refreshHud();
+  }
+
+  let bannerTimer = 0;
+  function showBanner(text) {
+    ui.banner.textContent = text;
+    ui.banner.classList.add("show");
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => ui.banner.classList.remove("show"), 1800);
+  }
+
+  function refreshHud() {
+    const maze = state.maze;
+    const cell = currentCell();
+    ui.regionName.textContent = cell.region < 0 ? "—" : (cell.region === 0 ? "入口" : "區域 " + cell.region);
+    ui.unlocked.textContent = String(1 + maze.doors.filter(d => d.open).length);
+    ui.totalRooms.textContent = String(maze.tree.length);
+    ui.keys.innerHTML = "";
+    [...state.taken].sort((a, b) => a - b).forEach(id => {
+      const c = hueColor(id, maze.tree.length);
+      const el = document.createElement("span");
+      el.className = "keychip";
+      el.style.background = `rgb(${c.map(v => Math.round(v * 255)).join(",")})`;
+      el.title = "鑰匙 " + id;
+      ui.keys.appendChild(el);
+    });
+    drawTree(maze.tree);
+  }
+
+  function drawTree(tree) {
+    const ctx = ui.tree.getContext("2d");
+    const w = ui.tree.width, h = ui.tree.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0e131c";
+    ctx.fillRect(0, 0, w, h);
+    const xs = tree.map(n => n.gx), ys = tree.map(n => n.gy);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const sx = (w - 28) / Math.max(1, maxX - minX);
+    const sy = (h - 28) / Math.max(1, maxY - minY);
+    const s = Math.min(sx, sy, 28);
+    const ox = w / 2 - ((minX + maxX) / 2) * s;
+    const oy = h / 2 - ((minY + maxY) / 2) * s;
+    const pos = (n) => [ox + n.gx * s, oy + n.gy * s];
+    ctx.lineWidth = 2;
+    for (const n of tree) {
+      if (n.parent < 0) continue;
+      const a = pos(tree[n.parent]), b = pos(n);
+      ctx.strokeStyle = "rgba(232,200,114,0.55)";
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    }
+    for (const n of tree) {
+      const [x, y] = pos(n);
+      ctx.fillStyle = n.id === 0 ? "#e8c872" : "#7ec8c3";
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#0b0d12";
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(String(n.id), x, y + 3);
+      n.keys.forEach((k, i) => {
+        const c = hueColor(k, tree.length);
+        ctx.fillStyle = `rgb(${c.map(v => Math.round(v * 255)).join(",")})`;
+        ctx.beginPath(); ctx.arc(x + 10, y - 8 + i * 7, 3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+  }
+
+  function rebuild() {
+    const seed = Number(ui.seed.value) || 1;
+    const maze = generateMaze({
+      seed,
+      nodeCount: Number(ui.nodes.value),
+      roomSize: Number(ui.room.value),
+      maxKeysPerNode: Number(ui.maxKeys.value),
+    });
+    state.maze = maze;
+    state.taken = new Set();
+    state.won = false;
+    state.px = maze.startCell.x + 0.5;
+    state.py = maze.startCell.y + 0.5;
+    state.yaw = 0;
+    state.pitch = 0;
+    stopAiToPlayer();
+    ai.visited = new Set();
+    ui.aiVisited.textContent = "0";
+    ui.aiLog.textContent = "Hunt and Kill：先隨機走訪未訪通道，卡住後掃描可達的未訪格子。";
+    refreshHud();
+    showBanner("新迷宮已生成");
+  }
+
+  function setView(is3d) {
+    state.view3d = is3d;
+    ui.view3d.classList.toggle("active", is3d);
+    ui.view2d.classList.toggle("active", !is3d);
+    ui.crosshair.classList.toggle("show", is3d);
+    ui.modeLabel.textContent = is3d ? "斜角 3D" : "俯視 2D";
+    ui.crosshair.classList.remove("show");
+  }
+
+  ui.nodes.oninput = () => ui.nodesVal.textContent = ui.nodes.value;
+  ui.room.oninput = () => ui.roomVal.textContent = ui.room.value;
+  ui.maxKeys.oninput = () => ui.maxKeysVal.textContent = ui.maxKeys.value;
+  ui.regen.onclick = () => { ui.seed.value = String((Number(ui.seed.value) + 1) >>> 0); rebuild(); };
+  ui.view3d.onclick = () => setView(true);
+  ui.view2d.onclick = () => setView(false);
+  ui.aiStart.onclick = () => startAi();
+  ui.aiPause.onclick = () => {
+    if (!ai.active) return;
+    ai.paused = !ai.paused;
+    setAiPhase(ai.paused ? "暫停" : ai.phase === "暫停" ? "殺戮行走" : ai.phase);
+    syncAiButtons();
+  };
+  ui.aiStep.onclick = () => stepAiOnce();
+  ui.playMode.onclick = () => stopAiToPlayer();
+  ui.aiSpeed.oninput = () => ui.aiSpeedVal.textContent = ui.aiSpeed.value;
+  ["seed", "nodes", "room", "maxKeys"].forEach(id => {
+    document.getElementById(id).addEventListener("change", rebuild);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    keysDown.add(e.key.toLowerCase());
+    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) e.preventDefault();
+    if (ai.active && ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(e.key.toLowerCase())) {
+      stopAiToPlayer();
+    }
+  });
+  window.addEventListener("keyup", (e) => keysDown.delete(e.key.toLowerCase()));
+  let dragging = false;
+  canvas.addEventListener("mousedown", () => { dragging = true; });
+  window.addEventListener("mouseup", () => { dragging = false; });
+  document.addEventListener("mousemove", (e) => {
+    if (dragging && state.view3d) state.yaw += e.movementX * 0.008;
+  });
+
+  const model = ident(mat4());
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    state.time += dt;
+    resize();
+
+    const speed = (keysDown.has("shift") ? 4.2 : 2.6) * dt;
+    let mx = 0, my = 0;
+    if (keysDown.has("w") || keysDown.has("arrowup")) { mx += Math.sin(state.yaw); my += Math.cos(state.yaw); }
+    if (keysDown.has("s") || keysDown.has("arrowdown")) { mx -= Math.sin(state.yaw); my -= Math.cos(state.yaw); }
+    if (keysDown.has("a") || keysDown.has("arrowleft")) { mx -= Math.cos(state.yaw); my += Math.sin(state.yaw); }
+    if (keysDown.has("d") || keysDown.has("arrowright")) { mx += Math.cos(state.yaw); my -= Math.sin(state.yaw); }
+    if (state.view3d) {
+      if (keysDown.has("q")) state.yaw -= 1.8 * dt;
+      if (keysDown.has("e")) state.yaw += 1.8 * dt;
+    } else {
+      mx = 0; my = 0;
+      if (keysDown.has("w") || keysDown.has("arrowup")) my -= 1;
+      if (keysDown.has("s") || keysDown.has("arrowdown")) my += 1;
+      if (keysDown.has("a") || keysDown.has("arrowleft")) mx -= 1;
+      if (keysDown.has("d") || keysDown.has("arrowright")) mx += 1;
+    }
+    const len = Math.hypot(mx, my);
+    if (!ai.active && len > 0) tryMove(state.px + mx / len * speed * (state.view3d ? 1 : 1.15), state.py + my / len * speed * (state.view3d ? 1 : 1.15));
+    if (ai.active) advanceAi(dt);
+    interact();
+    if (currentCell().region >= 0) refreshHud();
+
+    buildWorld(state.maze, state);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0.08, 0.1, 0.14, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buf);
+    gl.enableVertexAttribArray(loc.aPos);
+    gl.enableVertexAttribArray(loc.aNormal);
+    gl.enableVertexAttribArray(loc.aColor);
+    gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, 36, 0);
+    gl.vertexAttribPointer(loc.aNormal, 3, gl.FLOAT, false, 36, 12);
+    gl.vertexAttribPointer(loc.aColor, 3, gl.FLOAT, false, 36, 24);
+
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    let proj, view, eye;
+    if (state.view3d) {
+      const dist = 9.5;
+      eye = [
+        state.px - Math.sin(state.yaw) * dist,
+        8.2,
+        state.py - Math.cos(state.yaw) * dist,
+      ];
+      proj = perspective(Math.PI / 3.1, aspect, 0.1, 120);
+      view = lookAt(eye, [state.px, 0.2, state.py], [0, 1, 0]);
+      gl.uniform1f(loc.uFog, 42);
+    } else {
+      const span = Math.max(state.maze.gw, state.maze.gh) * 0.62;
+      eye = [state.maze.gw / 2, 20, state.maze.gh / 2 + 0.01];
+      proj = ortho(-span * aspect, span * aspect, -span, span, 0.1, 60);
+      view = lookAt(eye, [state.maze.gw / 2, 0, state.maze.gh / 2], [0, 0, -1]);
+      gl.uniform1f(loc.uFog, 80);
+    }
+    const vp = mul(proj, view);
+    const mvp = mul(vp, model);
+    gl.uniformMatrix4fv(loc.uMVP, false, mvp);
+    gl.uniformMatrix4fv(loc.uModel, false, model);
+    gl.uniform3fv(loc.uEye, eye);
+    gl.uniform3fv(loc.uLight, [state.px, 10, state.py]);
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  setView(false);
+  rebuild();
+  syncAiButtons();
+  requestAnimationFrame(frame);
+})();
+  </script>
+</body>
+</html>
